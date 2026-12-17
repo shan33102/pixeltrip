@@ -5,8 +5,8 @@ const envUrl = (import.meta.env.VITE_SUPABASE_URL as string | undefined)?.trim()
 const envKey = (import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined)?.trim();
 
 // 在拿到 Supabase 项目后，把 Project URL 和 anon public key 填到这里即可开箱使用
-const DEFAULT_URL = '';
-const DEFAULT_KEY = '';
+const DEFAULT_URL = 'https://nbafsbrmtslyjhmlzwsq.supabase.co';
+const DEFAULT_KEY = 'sb_publishable_HxMBJFcQxFwgSRnc2rz30g_MLArvu-g';
 
 export const CLOUD_CONFIG = {
   url: envUrl || DEFAULT_URL,

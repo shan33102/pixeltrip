@@ -176,6 +176,16 @@ export default function App() {
     setToast({ id: Date.now() + Math.random(), text, actionLabel, onAction });
   }, []);
 
+  // 仅查看成员做写操作时，统一给出明确提示，避免页面误显示「已保存」之类的话
+  const guardToast = useCallback(
+    (text: string) => {
+      const activeId = dataRef.current.activeTripId;
+      const viewer = cloudStateRef.current === 'online' && membershipRef.current[activeId]?.role === 'viewer';
+      showToast(viewer ? '你在这段旅程里是「仅查看」权限，只能看不能改' : text);
+    },
+    [showToast],
+  );
+
   // ---------- Cloud sync core ----------
   const setCloud = (status: CloudStatus) => {
     cloudStateRef.current = status;
@@ -347,7 +357,8 @@ export default function App() {
       const cloud = await getCloud();
       let bundles = await fetchMyTrips();
       const migrateKey = `pixeltrip_cloud_migrated_${cloud.userId}`;
-      if (!bundles.length && !localStorage.getItem(migrateKey)) {
+      const joiningByLink = Boolean(readJoinCodeFromHash());
+      if (!bundles.length && !localStorage.getItem(migrateKey) && !joiningByLink) {
         // 第一次接入云端：把本机的旅程搬上去（换新 id / 邀请码，避免和别人撞）
         const uploaded: CloudTripBundle[] = [];
         for (const localTrip of dataRef.current.trips) {
@@ -764,9 +775,12 @@ export default function App() {
       setInviteRoles((prev) => ({ ...prev, [res.trip.id]: res.inviteRole }));
       commitData((prev) => {
         const exists = prev.trips.some((t) => t.id === res.trip.id);
+        const syncedOthers = prev.trips.filter((t) => t.id !== res.trip.id && Boolean(membershipRef.current[t.id]));
         return {
           ...prev,
-          trips: exists ? prev.trips.map((t) => (t.id === res.trip.id ? res.trip : t)) : [...prev.trips, res.trip],
+          trips: exists
+            ? prev.trips.map((t) => (t.id === res.trip.id ? res.trip : t))
+            : [...syncedOthers, res.trip],
           activeTripId: res.trip.id,
           currentMemberId: res.memberId,
         };
@@ -871,7 +885,7 @@ export default function App() {
             onEditTrip={() => setTripForm({ open: true, mode: 'edit' })}
             onNewTrip={() => setTripForm({ open: true, mode: 'new' })}
             onSaveTips={saveTips}
-            onToast={(text) => showToast(text)}
+            onToast={guardToast}
           />
         );
       case 'plan':
@@ -889,7 +903,7 @@ export default function App() {
             onDeletePlace={deletePlace}
             onReorder={reorderPlaces}
             onApplySort={applySort}
-            onToast={showToast}
+            onToast={guardToast}
           />
         );
       case 'map':
@@ -911,7 +925,7 @@ export default function App() {
             onSelectDay={setActiveDayId}
             onUpdateJournal={updateJournal}
             onUploadPhoto={isCloudConfigured() ? uploadPhotoForCloud : undefined}
-            onToast={(text) => showToast(text)}
+            onToast={guardToast}
           />
         );
       case 'ledger':
@@ -921,11 +935,11 @@ export default function App() {
             currentMemberId={data.currentMemberId}
             onSaveExpense={saveExpense}
             onDeleteExpense={deleteExpense}
-            onToast={showToast}
+            onToast={guardToast}
           />
         );
       case 'packing':
-        return <PackingPage trip={trip} onUpdatePacking={updatePacking} onToast={(text) => showToast(text)} />;
+        return <PackingPage trip={trip} onUpdatePacking={updatePacking} onToast={guardToast} />;
       case 'share':
         return <SharePage trip={trip} weather={weather} onToast={(text) => showToast(text)} />;
       default:
