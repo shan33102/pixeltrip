@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { Trip } from '../types';
+import type { InviteRole } from '../lib/cloud';
 import { relativeTime } from '../lib/date';
 import { PixelAvatar } from './Atoms';
 import { Modal } from './Modal';
@@ -10,12 +11,26 @@ interface CollaborateModalProps {
   onClose: () => void;
   trip: Trip;
   currentMemberId: string;
+  cloudOnline: boolean;
+  inviteRole: InviteRole;
+  onChangeInviteRole: (role: InviteRole) => void;
+  onlineMemberIds: string[];
   onSwitchMember: (id: string) => void;
   onToast: (text: string) => void;
 }
 
-export function CollaborateModal({ open, onClose, trip, currentMemberId, onSwitchMember, onToast }: CollaborateModalProps) {
-  const [permission, setPermission] = useState<'edit' | 'view'>('edit');
+export function CollaborateModal({
+  open,
+  onClose,
+  trip,
+  currentMemberId,
+  cloudOnline,
+  inviteRole,
+  onChangeInviteRole,
+  onlineMemberIds,
+  onSwitchMember,
+  onToast,
+}: CollaborateModalProps) {
   const [link, setLink] = useState('');
 
   useEffect(() => {
@@ -25,10 +40,6 @@ export function CollaborateModal({ open, onClose, trip, currentMemberId, onSwitc
         : 'https://pixeltrip.local/';
     setLink(`${base}#join=${trip.inviteCode}`);
   }, [trip.inviteCode, open]);
-
-  useEffect(() => {
-    if (open) setPermission('edit');
-  }, [open]);
 
   const copy = async (text: string, label: string) => {
     try {
@@ -58,7 +69,9 @@ export function CollaborateModal({ open, onClose, trip, currentMemberId, onSwitc
               <small>邀请码</small>
               <strong>{trip.inviteCode}</strong>
             </div>
-            <span className="demo-tag">本地演示协作</span>
+            <span className={`demo-tag ${cloudOnline ? 'cloud' : ''}`}>
+              {cloudOnline ? '云端已连接 · 实时同步' : '本地演示协作'}
+            </span>
           </div>
           <div className="collab-link-row">
             <input readOnly value={link} aria-label="邀请链接" onFocus={(e) => e.currentTarget.select()} />
@@ -69,16 +82,19 @@ export function CollaborateModal({ open, onClose, trip, currentMemberId, onSwitc
           <div className="collab-permission">
             <span>朋友打开链接后可以</span>
             <div className="mode-segmented">
-              <button className={permission === 'edit' ? 'active' : ''} onClick={() => setPermission('edit')}>
+              <button className={inviteRole === 'editor' ? 'active' : ''} onClick={() => onChangeInviteRole('editor')}>
                 编辑行程
               </button>
-              <button className={permission === 'view' ? 'active' : ''} onClick={() => setPermission('view')}>
+              <button className={inviteRole === 'viewer' ? 'active' : ''} onClick={() => onChangeInviteRole('viewer')}>
                 仅查看
               </button>
             </div>
           </div>
           <p className="collab-note">
-            <PixelIcon name="info" size={13} /> 当前是课程演示版：数据保存在本机，链接不会真的同步到另一台设备。你可以在下面切换成员视角，体验共同编辑和变更记录；接入 Supabase 等后端后可升级为多端实时协作。
+            <PixelIcon name="info" size={13} />{' '}
+            {cloudOnline
+              ? '把链接或邀请码发给朋友，对方打开后填个昵称就会成为同行成员：你们的修改会实时同步到彼此屏幕，手帐照片也会一起出现在云端相册里。'
+              : '当前是本地演示版：数据保存在本机，链接不会真的同步到另一台设备。配置好 Supabase 后会自动升级为多端实时协作；现在你仍可以切换成员视角，体验共同编辑和变更记录。'}
           </p>
         </div>
 
@@ -86,20 +102,28 @@ export function CollaborateModal({ open, onClose, trip, currentMemberId, onSwitc
           <div className="collab-members">
             <h4>
               <PixelIcon name="users" size={15} /> 同行成员
-              <small>{trip.members.filter((m) => m.id === currentMemberId).length} 个当前视角</small>
+              <small>
+                {cloudOnline ? `${onlineMemberIds.length} 人在线 · ` : ''}
+                {trip.members.filter((m) => m.id === currentMemberId).length} 个当前视角
+              </small>
             </h4>
             <div className="collab-member-list">
               {trip.members.map((m) => {
                 const isMe = m.id === currentMemberId;
+                const online = !cloudOnline || onlineMemberIds.includes(m.id);
                 return (
                   <div className={`collab-member ${isMe ? 'is-me' : ''}`} key={m.id}>
-                    <span className="avatar-online">
+                    <span className={`avatar-online ${online ? '' : 'offline'}`}>
                       <PixelAvatar member={m} size={36} />
                       <i />
                     </span>
                     <div className="collab-member-info">
-                      <b>{m.name} {isMe && <em>当前</em>}</b>
-                      <small>{roleLabel(m.role)} · {isMe ? '正在用这个视角编辑' : '在线'}</small>
+                      <b>
+                        {m.name} {isMe && <em>当前</em>}
+                      </b>
+                      <small>
+                        {roleLabel(m.role)} · {isMe ? '正在用这个视角编辑' : cloudOnline ? (online ? '在线' : '未在线') : '在线'}
+                      </small>
                     </div>
                     <button
                       className="pixel-btn small ghost"

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import type {
   AppData,
   AISettings,
@@ -19,6 +19,23 @@ import { fetchWeather, demoWeatherState, weatherForDate } from './lib/weather';
 import { yuan } from './lib/money';
 import type { OptimizeResult } from './lib/geo';
 import type { Tip, ChatReply } from './lib/assistant';
+import {
+  createTripRemote,
+  fetchMyTrips,
+  fetchTripRemote,
+  getCloud,
+  isCloudConfigured,
+  joinTripByCode,
+  pushTripRemote,
+  setInviteRoleRemote,
+  subscribeTrip,
+  uploadTripPhoto,
+  type CloudTripBundle,
+  type CloudTripRow,
+  type InviteRole,
+  type TripRole,
+} from './lib/cloud';
+import { createSampleData } from './data/sample';
 import { BrandMark, PixelAvatar, PixelCat, WeatherIcon } from './components/Atoms';
 import { PixelIcon, type IconName } from './components/PixelIcon';
 import { TripPage } from './pages/TripPage';
@@ -31,6 +48,7 @@ import { SharePage } from './pages/SharePage';
 import { AiDrawer } from './components/AiDrawer';
 import { SettingsModal } from './components/SettingsModal';
 import { CollaborateModal } from './components/CollaborateModal';
+import { JoinModal } from './components/JoinModal';
 import { TripFormModal, type TripFormInput } from './components/TripFormModal';
 
 const TABS: Array<{ key: TabKey; label: string; icon: IconName; color: string; short: string }> = [
@@ -47,6 +65,10 @@ const MOBILE_MAIN: TabKey[] = ['trip', 'plan', 'journal', 'ledger'];
 const MOBILE_MORE: TabKey[] = ['map', 'packing', 'share'];
 
 const EMPTY_WEATHER: WeatherState = { status: 'idle', days: {}, source: 'none' };
+const MEMBER_COLORS = ['#E86A5A', '#7FA88B', '#7FB5D6', '#E3B34F', '#9C8FC4', '#E58FA6', '#D48B4A'];
+
+type CloudStatus = 'local' | 'connecting' | 'online' | 'error';
+type SyncState = 'idle' | 'saving' | 'saved' | 'error';
 
 function emptyJournal(): JournalEntry {
   return { title: '', body: '', mood: '平静', photos: [], stickers: [], updatedAt: new Date().toISOString() };
@@ -59,11 +81,23 @@ function randomInviteCode(): string {
   return out;
 }
 
+function readJoinCodeFromHash(): string | null {
+  const m = window.location.hash.match(/[#&?]join=([A-Za-z0-9]+)/);
+  return m ? m[1].toUpperCase() : null;
+}
+
 export default function App() {
   const [data, setData] = useState<AppData>(() => loadData());
+  const dataRef = useRef(data);
+  const commitData = useCallback((updater: (prev: AppData) => AppData) => {
+    const next = updater(dataRef.current);
+    dataRef.current = next;
+    setData(next);
+  }, []);
+
   const [tab, setTab] = useState<TabKey>('trip');
   const [activeDayId, setActiveDayId] = useState<string>(() => {
-    const d = loadData();
+    const d = dataRef.current;
     return d.trips.find((t) => t.id === d.activeTripId)?.days[0]?.id || '';
   });
   const [transportMode, setTransportMode] = useState<TransportMode>('transit');
@@ -75,12 +109,31 @@ export default function App() {
   const [tripForm, setTripForm] = useState<{ open: boolean; mode: 'new' | 'edit' }>({ open: false, mode: 'new' });
   const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
 
+  // ---------- Cloud (Supabase) state ----------
+  const [cloudState, setCloudState] = useState<CloudStatus>(() => (isCloudConfigured() ? 'connecting' : 'local'));
+  const cloudStateRef = useRef<CloudStatus>(cloudState);
+  const [syncState, setSyncState] = useState<SyncState>('idle');
+  const [inviteRoles, setInviteRoles] = useState<Record<string, InviteRole>>({});
+  const [onlineMembers, setOnlineMembers] = useState<string[]>([]);
+  const [joinRequest, setJoinRequest] = useState<{ code: string } | null>(null);
+  const [pendingJoinCode, setPendingJoinCode] = useState<string | null>(() => readJoinCodeFromHash());
+
+  const revRef = useRef<Record<string, number>>({});
+  const membershipRef = useRef<Record<string, { memberId: string; role: TripRole }>>({});
+  const pendingTripRef = useRef<Record<string, Trip>>({});
+  const pushTimerRef = useRef<Record<string, number>>({});
+  const pushingRef = useRef<Record<string, boolean>>({});
+  const againRef = useRef<Record<string, boolean>>({});
+  const retryRef = useRef<Record<string, number>>({});
+  const deferredRemoteRef = useRef<Record<string, CloudTripRow>>({});
+
   const trip = data.trips.find((t) => t.id === data.activeTripId) || data.trips[0];
   const activeDay = trip.days.find((d) => d.id === activeDayId) || trip.days[0];
   const activeDayWeather = activeDay ? weatherForDate(weather, activeDay.date, trip.cityCode) : null;
   const currentMember = trip.members.find((m) => m.id === data.currentMemberId) || trip.members[0];
+  const readOnly = cloudState === 'online' && membershipRef.current[trip.id]?.role === 'viewer';
 
-  // Persist with a short debounce so typing in the journal stays smooth.
+  // Persist a local cache with a short debounce so typing in the journal stays smooth.
   useEffect(() => {
     const timer = window.setTimeout(() => saveData(data), 120);
     return () => window.clearTimeout(timer);
@@ -93,9 +146,9 @@ export default function App() {
 
   useEffect(() => {
     if (trip.members.length && !trip.members.some((m) => m.id === data.currentMemberId)) {
-      setData((prev) => ({ ...prev, currentMemberId: trip.members[0].id }));
+      commitData((prev) => ({ ...prev, currentMemberId: trip.members[0].id }));
     }
-  }, [trip.id, trip.members, data.currentMemberId]);
+  }, [trip.id, trip.members, data.currentMemberId, commitData]);
 
   // Weather follows the active destination.
   useEffect(() => {
@@ -123,44 +176,282 @@ export default function App() {
     setToast({ id: Date.now() + Math.random(), text, actionLabel, onAction });
   }, []);
 
+  // ---------- Cloud sync core ----------
+  const setCloud = (status: CloudStatus) => {
+    cloudStateRef.current = status;
+    setCloudState(status);
+  };
+
+  const handleRemoteRowRef = useRef<(row: CloudTripRow) => void>(() => {});
+  handleRemoteRowRef.current = (row: CloudTripRow) => {
+    const localRev = revRef.current[row.id] ?? 0;
+    if (row.rev <= localRev) return;
+    if (pushingRef.current[row.id] || pendingTripRef.current[row.id]) {
+      deferredRemoteRef.current[row.id] = row;
+      return;
+    }
+    revRef.current[row.id] = row.rev;
+    setInviteRoles((prev) => ({ ...prev, [row.id]: row.invite_role }));
+    commitData((prev) => ({
+      ...prev,
+      trips: prev.trips.some((t) => t.id === row.id)
+        ? prev.trips.map((t) => (t.id === row.id ? row.data : t))
+        : [...prev.trips, row.data],
+    }));
+  };
+
+  const applyCloudTrips = (bundles: CloudTripBundle[]) => {
+    bundles.forEach((b) => {
+      revRef.current[b.trip.id] = b.rev;
+      membershipRef.current[b.trip.id] = { memberId: b.memberId, role: b.role };
+    });
+    setInviteRoles((prev) => {
+      const next = { ...prev };
+      bundles.forEach((b) => {
+        next[b.trip.id] = b.inviteRole;
+      });
+      return next;
+    });
+    commitData((prev) => {
+      const trips = bundles.map((b) => b.trip);
+      if (!trips.length) return prev;
+      const active = trips.find((t) => t.id === prev.activeTripId) || trips[0];
+      const mine = membershipRef.current[active.id]?.memberId;
+      const currentMemberId =
+        mine && active.members.some((m) => m.id === mine)
+          ? mine
+          : active.members.some((m) => m.id === prev.currentMemberId)
+            ? prev.currentMemberId
+            : active.members[0]?.id || '';
+      return { ...prev, trips, activeTripId: active.id, currentMemberId };
+    });
+  };
+
+  const queueCloudPush = (next: Trip) => {
+    if (cloudStateRef.current !== 'online') return;
+    pendingTripRef.current[next.id] = next;
+    const timer = pushTimerRef.current[next.id];
+    if (timer) window.clearTimeout(timer);
+    setSyncState('saving');
+    pushTimerRef.current[next.id] = window.setTimeout(() => {
+      delete pushTimerRef.current[next.id];
+      void flushRef.current(next.id);
+    }, 420);
+  };
+
+  const flushRef = useRef<(tripId: string) => Promise<void>>(async () => {});
+  flushRef.current = async (tripId: string) => {
+    if (cloudStateRef.current !== 'online') return;
+    if (pushingRef.current[tripId]) {
+      againRef.current[tripId] = true;
+      return;
+    }
+    const nextTrip = pendingTripRef.current[tripId];
+    if (!nextTrip) return;
+    delete pendingTripRef.current[tripId];
+    pushingRef.current[tripId] = true;
+    setSyncState('saving');
+    let retryDelay = 0;
+    const baseRev = revRef.current[tripId] ?? 0;
+
+    try {
+      const res = await pushTripRemote(nextTrip, baseRev);
+      if (res.ok && res.rev) {
+        revRef.current[tripId] = res.rev;
+        retryRef.current[tripId] = 0;
+        setSyncState('saved');
+      } else if (res.latest) {
+        // 冲突：另一位旅伴已经先写入了新版本，以云端为准
+        const latest = res.latest;
+        retryRef.current[tripId] = 0;
+        revRef.current[tripId] = latest.rev;
+        setInviteRoles((prev) => ({ ...prev, [latest.id]: latest.invite_role }));
+        commitData((prev) => ({
+          ...prev,
+          trips: prev.trips.map((t) => (t.id === latest.id ? latest.data : t)),
+        }));
+        showToast('另一位旅伴刚刚更新了这份手帐，已同步到最新版本');
+      } else {
+        // 记录可能还在写入中，稍后重试
+        const tries = (retryRef.current[tripId] ?? 0) + 1;
+        retryRef.current[tripId] = tries;
+        if (tries <= 3) {
+          pendingTripRef.current[tripId] = nextTrip;
+          retryDelay = 1200;
+        } else {
+          setSyncState('error');
+        }
+      }
+    } catch (err) {
+      console.warn('PixelTrip: 云端保存失败', err);
+      const tries = (retryRef.current[tripId] ?? 0) + 1;
+      retryRef.current[tripId] = tries;
+      pendingTripRef.current[tripId] = nextTrip;
+      setSyncState('error');
+      if (tries === 1) showToast('云端保存失败，改动先存在本机，稍后自动重试');
+      if (tries <= 4) retryDelay = 3000 * tries;
+    } finally {
+      pushingRef.current[tripId] = false;
+      const deferred = deferredRemoteRef.current[tripId];
+      if (deferred) {
+        delete deferredRemoteRef.current[tripId];
+        if ((revRef.current[tripId] ?? 0) < deferred.rev) handleRemoteRowRef.current(deferred);
+      }
+      const needMore = Boolean(pendingTripRef.current[tripId]) || againRef.current[tripId];
+      againRef.current[tripId] = false;
+      if (needMore && cloudStateRef.current === 'online') {
+        pushTimerRef.current[tripId] = window.setTimeout(() => {
+          delete pushTimerRef.current[tripId];
+          void flushRef.current(tripId);
+        }, retryDelay || 260);
+      }
+    }
+  };
+
   const mutateTrip = useCallback(
     (updater: (t: Trip) => Trip, activityText?: string, memberId?: string) => {
-      setData((prev) => {
-        const activeId = prev.activeTripId;
-        return {
-          ...prev,
-          trips: prev.trips.map((t) => {
-            if (t.id !== activeId) return t;
-            let next = updater(t);
-            if (activityText) {
-              next = {
-                ...next,
-                activities: [
-                  {
-                    id: uid('act'),
-                    memberId: memberId || prev.currentMemberId,
-                    text: activityText,
-                    time: new Date().toISOString(),
-                  },
-                  ...next.activities,
-                ].slice(0, 80),
-              };
-            }
-            return next;
-          }),
+      const prev = dataRef.current;
+      const activeId = prev.activeTripId;
+      const existing = prev.trips.find((t) => t.id === activeId);
+      if (!existing) return;
+      if (cloudStateRef.current === 'online' && membershipRef.current[activeId]?.role === 'viewer') {
+        showToast('你在这段旅程里是「仅查看」权限，不能修改内容');
+        return;
+      }
+      let next = updater(existing);
+      if (activityText) {
+        next = {
+          ...next,
+          activities: [
+            {
+              id: uid('act'),
+              memberId: memberId || prev.currentMemberId,
+              text: activityText,
+              time: new Date().toISOString(),
+            },
+            ...next.activities,
+          ].slice(0, 80),
         };
-      });
+      }
+      commitData((p) => ({ ...p, trips: p.trips.map((t) => (t.id === activeId ? next : t)) }));
+      queueCloudPush(next);
     },
-    [],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [commitData, showToast],
   );
+
+  const bootstrapCloud = async () => {
+    if (!isCloudConfigured()) return;
+    try {
+      setCloud('connecting');
+      const cloud = await getCloud();
+      let bundles = await fetchMyTrips();
+      const migrateKey = `pixeltrip_cloud_migrated_${cloud.userId}`;
+      if (!bundles.length && !localStorage.getItem(migrateKey)) {
+        // 第一次接入云端：把本机的旅程搬上去（换新 id / 邀请码，避免和别人撞）
+        const uploaded: CloudTripBundle[] = [];
+        for (const localTrip of dataRef.current.trips) {
+          const fresh: Trip = { ...localTrip, id: uid('trip'), inviteCode: randomInviteCode() };
+          const ownerMemberId = fresh.members[0]?.id || '';
+          const res = await createTripRemote(fresh, ownerMemberId);
+          uploaded.push({
+            trip: res.trip,
+            rev: res.rev,
+            inviteRole: 'editor',
+            memberId: ownerMemberId,
+            role: 'owner',
+            ownerId: cloud.userId,
+          });
+        }
+        bundles = uploaded;
+      }
+      if (bundles.length) localStorage.setItem(migrateKey, '1');
+      setCloud('online');
+      setSyncState('saved');
+      applyCloudTrips(bundles);
+      showToast(bundles.length ? `已连接云端，${bundles.length} 段旅程实时同步中` : '已连接云端，点右上角「＋」新建旅程吧');
+    } catch (err) {
+      console.warn('PixelTrip: 云端连接失败，使用本地模式', err);
+      const msg = err instanceof Error ? err.message : '';
+      setCloud('error');
+      showToast(
+        /anonymous/i.test(msg)
+          ? '云端连接失败：请在 Supabase 开启 Anonymous Sign-ins 后刷新'
+          : '云端连接失败，已切回本地模式',
+      );
+    }
+  };
+
+  useEffect(() => {
+    void bootstrapCloud();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // 页面已经打开时，再点开邀请链接（只改 hash）也能响应
+  useEffect(() => {
+    const onHashChange = () => {
+      const code = readJoinCodeFromHash();
+      if (code) setPendingJoinCode(code);
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
+
+  // 处理邀请链接 #join=邀请码
+  useEffect(() => {
+    if (!pendingJoinCode) return;
+    const clearHash = () => {
+      if (window.location.hash) window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    };
+    if (cloudState === 'online') {
+      setJoinRequest({ code: pendingJoinCode });
+      setPendingJoinCode(null);
+      clearHash();
+    } else if (cloudState === 'error') {
+      showToast('邀请链接需要连接云端，当前云端暂时不可用');
+      setPendingJoinCode(null);
+      clearHash();
+    } else if (cloudState === 'local') {
+      showToast('当前是本地演示模式，配置 Supabase 后邀请链接才能加入旅程');
+      setPendingJoinCode(null);
+      clearHash();
+    }
+  }, [pendingJoinCode, cloudState, showToast]);
+
+  // 订阅当前旅程的实时更新与在线状态
+  useEffect(() => {
+    if (cloudState !== 'online') return;
+    const tripId = trip.id;
+    const mine = membershipRef.current[tripId];
+    if (!mine) return;
+    const me = trip.members.find((m) => m.id === mine.memberId);
+    setOnlineMembers([]);
+    const unsub = subscribeTrip(
+      tripId,
+      { memberId: mine.memberId, name: me?.name || '旅伴' },
+      {
+        onTrip: (row) => handleRemoteRowRef.current(row),
+        onPresence: (ids) => setOnlineMembers(ids),
+      },
+    );
+    fetchTripRemote(tripId)
+      .then((row) => {
+        if (row) handleRemoteRowRef.current(row);
+      })
+      .catch(() => {});
+    return () => {
+      unsub();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cloudState, trip.id]);
 
   const dayNumber = (dayId: string) => trip.days.findIndex((d) => d.id === dayId) + 1;
 
   // ---------- Trip switching / creating / editing ----------
   const switchTrip = (id: string) => {
-    const next = data.trips.find((t) => t.id === id);
+    const next = dataRef.current.trips.find((t) => t.id === id);
     if (!next) return;
-    setData((prev) => ({
+    commitData((prev) => ({
       ...prev,
       activeTripId: id,
       currentMemberId: next.members.some((m) => m.id === prev.currentMemberId) ? prev.currentMemberId : next.members[0].id,
@@ -204,14 +495,38 @@ export default function App() {
       ],
       createdAt: now,
     };
-    setData((prev) => ({
+    const ownerMemberId = newTrip.members[0]?.id || '';
+    const online = cloudStateRef.current === 'online';
+    if (online) {
+      revRef.current[newTrip.id] = 1;
+      membershipRef.current[newTrip.id] = { memberId: ownerMemberId, role: 'owner' };
+      setInviteRoles((prev) => ({ ...prev, [newTrip.id]: 'editor' }));
+    }
+    commitData((prev) => ({
       ...prev,
       trips: [...prev.trips, newTrip],
       activeTripId: newTrip.id,
-      currentMemberId: newTrip.members[0]?.id || '',
+      currentMemberId: ownerMemberId,
     }));
     setActiveDayId(newTrip.days[0]?.id || '');
     setTab('trip');
+    if (online) {
+      createTripRemote(newTrip, ownerMemberId)
+        .then((res) => {
+          if (res.rev > (revRef.current[newTrip.id] ?? 0)) revRef.current[newTrip.id] = res.rev;
+          if (res.trip.inviteCode !== newTrip.inviteCode) {
+            commitData((prev) => ({
+              ...prev,
+              trips: prev.trips.map((t) => (t.id === newTrip.id ? { ...t, inviteCode: res.trip.inviteCode } : t)),
+            }));
+          }
+          setSyncState('saved');
+        })
+        .catch((err) => {
+          console.warn('PixelTrip: 新旅程上传云端失败', err);
+          showToast('新旅程先存在本机，上传云端失败了，稍后请再试一次');
+        });
+    }
   };
 
   const editTrip = (input: TripFormInput) => {
@@ -230,7 +545,7 @@ export default function App() {
       const removable = t.members.filter(
         (old) =>
           !keptIds.has(old.id) &&
-          old.id !== data.currentMemberId &&
+          old.id !== dataRef.current.currentMemberId &&
           !t.expenses.some((e) => e.payerId === old.id || e.participants.includes(old.id)),
       );
       const removableIds = new Set(removable.map((m) => m.id));
@@ -389,20 +704,118 @@ export default function App() {
 
   // ---------- Settings / collab / AI ----------
   const saveSettings = (settings: AISettings) => {
-    setData((prev) => ({ ...prev, settings }));
+    commitData((prev) => ({ ...prev, settings }));
   };
 
   const handleResetData = () => {
+    if (cloudStateRef.current === 'online') {
+      const fresh = createSampleData();
+      const sampleTrip: Trip = { ...fresh.trips[0], id: uid('trip'), inviteCode: randomInviteCode() };
+      const ownerMemberId = sampleTrip.members[0]?.id || '';
+      revRef.current[sampleTrip.id] = 1;
+      membershipRef.current[sampleTrip.id] = { memberId: ownerMemberId, role: 'owner' };
+      setInviteRoles((prev) => ({ ...prev, [sampleTrip.id]: 'editor' }));
+      commitData((prev) => ({
+        ...prev,
+        trips: [...prev.trips, sampleTrip],
+        activeTripId: sampleTrip.id,
+        currentMemberId: ownerMemberId,
+      }));
+      setActiveDayId(sampleTrip.days[0]?.id || '');
+      setTab('trip');
+      setAiOpen(false);
+      createTripRemote(sampleTrip, ownerMemberId)
+        .then((res) => {
+          if (res.rev > (revRef.current[sampleTrip.id] ?? 0)) revRef.current[sampleTrip.id] = res.rev;
+          setSyncState('saved');
+        })
+        .catch((err) => {
+          console.warn('PixelTrip: 示例旅程上传失败', err);
+          showToast('示例旅程先存在本机，上传云端失败了');
+        });
+      showToast('已新建一段示例旅程，原来的旅程还留在云端');
+      return;
+    }
     const fresh = resetData();
-    setData(fresh);
+    commitData(() => fresh);
     setActiveDayId(fresh.trips[0].days[0]?.id || '');
     setTab('trip');
     setAiOpen(false);
   };
 
   const switchMember = (id: string) => {
-    setData((prev) => ({ ...prev, currentMemberId: id }));
+    commitData((prev) => ({ ...prev, currentMemberId: id }));
   };
+
+  const handleJoin = async (name: string): Promise<string | null> => {
+    const code = joinRequest?.code;
+    if (!code) return '邀请码缺失';
+    try {
+      const membersCount = dataRef.current.trips.reduce((max, t) => Math.max(max, t.members.length), 0);
+      const profile = {
+        name: name.trim() || '新旅伴',
+        color: MEMBER_COLORS[membersCount % MEMBER_COLORS.length],
+        face: Math.floor(Math.random() * 8),
+        memberId: uid('m'),
+      };
+      const res = await joinTripByCode(code, profile);
+      revRef.current[res.trip.id] = res.rev;
+      membershipRef.current[res.trip.id] = { memberId: res.memberId, role: res.role };
+      setInviteRoles((prev) => ({ ...prev, [res.trip.id]: res.inviteRole }));
+      commitData((prev) => {
+        const exists = prev.trips.some((t) => t.id === res.trip.id);
+        return {
+          ...prev,
+          trips: exists ? prev.trips.map((t) => (t.id === res.trip.id ? res.trip : t)) : [...prev.trips, res.trip],
+          activeTripId: res.trip.id,
+          currentMemberId: res.memberId,
+        };
+      });
+      setActiveDayId(res.trip.days[0]?.id || '');
+      setTab('trip');
+      setJoinRequest(null);
+      setSyncState('saved');
+      showToast(
+        res.already
+          ? `你已经在「${res.trip.title}」里了，已切换过去`
+          : res.role === 'viewer'
+            ? `已加入「${res.trip.title}」，本次是仅查看权限`
+            : `已加入「${res.trip.title}」，可以一起编辑了`,
+      );
+      return null;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes('INVITE_NOT_FOUND')) return '邀请码不存在或已失效，请确认链接是否完整';
+      if (msg.includes('NOT_AUTHENTICATED')) return '登录状态失效了，请刷新页面重试';
+      console.warn('PixelTrip: 加入旅程失败', err);
+      return '加入失败，请检查网络后重试';
+    }
+  };
+
+  const changeInviteRole = async (role: InviteRole) => {
+    const tripId = trip.id;
+    const prev = inviteRoles[tripId] || 'editor';
+    if (prev === role) return;
+    if (cloudStateRef.current !== 'online') {
+      setInviteRoles((p) => ({ ...p, [tripId]: role }));
+      showToast(role === 'viewer' ? '已设为仅查看（本地演示）' : '已设为可编辑（本地演示）');
+      return;
+    }
+    setInviteRoles((p) => ({ ...p, [tripId]: role }));
+    try {
+      const saved = await setInviteRoleRemote(tripId, role);
+      setInviteRoles((p) => ({ ...p, [tripId]: saved }));
+      showToast(saved === 'viewer' ? '之后打开链接的朋友只能查看，不能修改' : '之后打开链接的朋友可以一起编辑');
+    } catch (err) {
+      console.warn('PixelTrip: 修改邀请权限失败', err);
+      setInviteRoles((p) => ({ ...p, [tripId]: prev }));
+      showToast('权限修改失败，请稍后再试');
+    }
+  };
+
+  const uploadPhotoForCloud = useCallback(async (dataUrl: string) => {
+    return uploadTripPhoto(dataRef.current.activeTripId, dataUrl);
+  }, []);
 
   const handleChatAction = (action: NonNullable<ChatReply['action']>) => {
     setAiOpen(false);
@@ -497,6 +910,7 @@ export default function App() {
             currentMemberId={data.currentMemberId}
             onSelectDay={setActiveDayId}
             onUpdateJournal={updateJournal}
+            onUploadPhoto={isCloudConfigured() ? uploadPhotoForCloud : undefined}
             onToast={(text) => showToast(text)}
           />
         );
@@ -521,6 +935,21 @@ export default function App() {
 
   const activeTabMeta = TABS.find((t) => t.key === tab) || TABS[0];
   const moreActive = MOBILE_MORE.includes(tab);
+
+  const footerStatus =
+    cloudState === 'online'
+      ? `${
+          syncState === 'saving'
+            ? '云端同步中…'
+            : syncState === 'error'
+              ? '云端保存失败，已先存本机'
+              : '云端已同步 · 实时协作'
+        } · 天气 Open-Meteo · 导航跳转高德`
+      : cloudState === 'connecting'
+        ? '正在连接云端…'
+        : cloudState === 'error'
+          ? '云端未连接 · 当前保存在本机 · 天气 Open-Meteo'
+          : '天气 Open-Meteo · 地图为经纬度像素示意 · 导航跳转高德';
 
   return (
     <div className={`app-shell ${aiOpen ? 'ai-open' : ''}`}>
@@ -560,6 +989,11 @@ export default function App() {
             ))}
             {trip.members.length > 3 && <i>+{trip.members.length - 3}</i>}
           </div>
+          {readOnly && (
+            <span className="readonly-chip" title="你在这段旅程里是仅查看权限">
+              <PixelIcon name="eye" size={13} /> 仅查看
+            </span>
+          )}
           <button className="pixel-btn small collab-btn" onClick={() => setCollabOpen(true)}>
             <PixelIcon name="users" size={15} /> <span>一起编辑</span>
           </button>
@@ -601,7 +1035,7 @@ export default function App() {
 
         <footer className="desk-footer">
           <span>PixelTrip · 把旅程贴进手帐里</span>
-          <span>天气 Open-Meteo · 地图为经纬度像素示意 · 导航跳转高德</span>
+          <span>{footerStatus}</span>
         </footer>
       </main>
 
@@ -683,8 +1117,19 @@ export default function App() {
         onClose={() => setCollabOpen(false)}
         trip={trip}
         currentMemberId={data.currentMemberId}
+        cloudOnline={cloudState === 'online'}
+        inviteRole={inviteRoles[trip.id] || 'editor'}
+        onChangeInviteRole={(role) => void changeInviteRole(role)}
+        onlineMemberIds={onlineMembers}
         onSwitchMember={switchMember}
         onToast={(text) => showToast(text)}
+      />
+
+      <JoinModal
+        open={Boolean(joinRequest)}
+        code={joinRequest?.code || ''}
+        onClose={() => setJoinRequest(null)}
+        onJoin={handleJoin}
       />
 
       <TripFormModal

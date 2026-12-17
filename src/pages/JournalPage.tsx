@@ -4,7 +4,7 @@ import { getCityByCode } from '../data/cities';
 import { formatCN, formatDateRange, formatShort, weekday } from '../lib/date';
 import { yuan } from '../lib/money';
 import { generateJournalDraft, type JournalTone } from '../lib/assistant';
-import { compressImageFile } from '../lib/image';
+import { compressImageFile, isImageUrl } from '../lib/image';
 import { seasonalClothing, weatherForDate, weatherTip } from '../lib/weather';
 import { PixelAvatar, SectionLabel, Tape, WeatherIcon } from '../components/Atoms';
 import { BUILTIN_SCENES, builtinSceneLabel, PixelArt } from '../components/PixelArt';
@@ -29,6 +29,7 @@ interface JournalPageProps {
   currentMemberId: string;
   onSelectDay: (dayId: string) => void;
   onUpdateJournal: (dayId: string, patch: Partial<JournalEntry>, activity?: string) => void;
+  onUploadPhoto?: (dataUrl: string) => Promise<string>;
   onToast: (text: string) => void;
 }
 
@@ -39,6 +40,7 @@ export function JournalPage({
   currentMemberId,
   onSelectDay,
   onUpdateJournal,
+  onUploadPhoto,
   onToast,
 }: JournalPageProps) {
   const [mode, setMode] = useState<'daily' | 'memory'>('daily');
@@ -97,9 +99,18 @@ export function JournalPage({
     setUploading(true);
     try {
       const data = await compressImageFile(file, 860, 0.72);
-      if (addPhoto(data)) {
+      let photo = data;
+      if (onUploadPhoto) {
+        try {
+          photo = await onUploadPhoto(data);
+        } catch (uploadErr) {
+          console.warn('PixelTrip: 上传云端相册失败，退回本地保存', uploadErr);
+          onToast('云端相册没传上去，照片先存在本机');
+        }
+      }
+      if (addPhoto(photo)) {
         setPhotoPickerOpen(false);
-        onToast('照片已压成拍立得，贴进手帐');
+        onToast(onUploadPhoto && photo !== data ? '照片已上传到云端相册，贴进手帐' : '照片已压成拍立得，贴进手帐');
       }
     } catch (err) {
       onToast(err instanceof Error ? err.message : '图片处理失败');
@@ -202,7 +213,7 @@ export function JournalPage({
                     </div>
                     <div className="journal-day-thumb">
                       {thumb ? (
-                        thumb.startsWith('data:') ? (
+                        isImageUrl(thumb) ? (
                           <img src={thumb} alt="" />
                         ) : (
                           <PixelArt name={thumb} size={58} />
@@ -232,7 +243,7 @@ export function JournalPage({
               <h3>{trip.destination}回忆册</h3>
               <p>{formatDateRange(trip.startDate, trip.endDate)}</p>
               <div className="memory-left-art">
-                <PixelArt name={memoryPhotos[0] && !memoryPhotos[0].startsWith('data:') ? memoryPhotos[0] : 'panda'} size={120} />
+                <PixelArt name={memoryPhotos[0] && !isImageUrl(memoryPhotos[0]) ? memoryPhotos[0] : 'panda'} size={120} />
               </div>
             </div>
             <div className="memory-stat-list">
@@ -291,12 +302,12 @@ export function JournalPage({
               <div className="memory-collage">
                 {displayPhotos.map((p, i) => (
                   <div className={`memory-polaroid p-${i}`} key={`${p.slice(0, 12)}-${i}`}>
-                    {p.startsWith('data:') ? (
+                    {isImageUrl(p) ? (
                       <img src={p} alt="旅途瞬间" />
                     ) : (
                       <PixelArt name={BUILTIN_SCENES.includes(p) ? p : 'camera'} size={132} />
                     )}
-                    <span>{p.startsWith('data:') ? '旅途瞬间' : builtinSceneLabel(p)}</span>
+                    <span>{isImageUrl(p) ? '旅途瞬间' : builtinSceneLabel(p)}</span>
                   </div>
                 ))}
                 <div className="memory-note-card">
@@ -403,14 +414,14 @@ export function JournalPage({
                     <div className={`polaroid ${i % 2 === 0 ? 'tilt-l' : 'tilt-r'}`} key={`${p.slice(0, 16)}-${i}`}>
                       <Tape color={i % 2 === 0 ? '#F3B2AE' : '#A9C8A0'} rotate={i % 2 === 0 ? -4 : 3} width={42} style={{ top: -9, left: '50%', marginLeft: -21 }} />
                       <div className="polaroid-img">
-                        {p.startsWith('data:') ? (
+                        {isImageUrl(p) ? (
                           <img src={p} alt="手帐照片" />
                         ) : (
                           <PixelArt name={BUILTIN_SCENES.includes(p) ? p : 'camera'} size={108} />
                         )}
                       </div>
                       <div className="polaroid-cap">
-                        <span>{p.startsWith('data:') ? '旅途瞬间' : builtinSceneLabel(p)}</span>
+                        <span>{isImageUrl(p) ? '旅途瞬间' : builtinSceneLabel(p)}</span>
                         <button
                           onClick={() => update({ photos: entry.photos.filter((_, idx) => idx !== i) })}
                           aria-label="移除照片"
@@ -487,7 +498,7 @@ export function JournalPage({
           <div className="photo-upload-box">
             <div>
               <b>或者上传你的照片</b>
-              <p>会自动压缩成适合手帐的大小，只保存在这台设备上。</p>
+              <p>{onUploadPhoto ? '会自动压缩后上传到云端相册，同行的朋友也能看到。' : '会自动压缩成适合手帐的大小，只保存在这台设备上。'}</p>
             </div>
             <input
               ref={fileRef}

@@ -35,3 +35,8 @@ export function compressImageFile(file: File, maxSize = 900, quality = 0.74): Pr
     reader.readAsDataURL(file);
   });
 }
+
+/** 判断手帐照片是图片地址（本机 dataURL 或云端 URL），还是内置像素场景 id */
+export function isImageUrl(photo: string): boolean {
+  return photo.startsWith('data:') || /^https?:\/\//i.test(photo);
+}

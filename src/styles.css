@@ -7058,3 +7058,68 @@ p {
     scroll-behavior: auto !important;
   }
 }
+
+/* ===== Cloud sync / realtime collaboration additions ===== */
+.demo-tag.cloud {
+  background: #d3e1d2;
+  color: #2f5c45;
+}
+
+.avatar-online.offline i {
+  background: #c9c2b4;
+}
+
+.readonly-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+  color: #7a5312;
+  background: #fff1cf;
+  border: 1.5px solid var(--ink);
+  box-shadow: 2px 2px 0 var(--ink);
+}
+
+.join-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.join-code-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px;
+  background: var(--paper-2);
+  border: 2px solid var(--ink);
+  box-shadow: 3px 3px 0 var(--ink);
+}
+
+.join-code-card span {
+  font-size: 12px;
+  color: var(--ink-soft);
+}
+
+.join-code-card strong {
+  font-family: var(--font-pixel);
+  font-size: 20px;
+  letter-spacing: 3px;
+}
+
+.join-desc {
+  display: flex;
+  gap: 6px;
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.7;
+  color: var(--ink-soft);
+}
+
+.join-desc svg {
+  flex-shrink: 0;
+  margin-top: 3px;
+}

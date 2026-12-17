@@ -4,6 +4,7 @@ import { getCityByCode } from '../data/cities';
 import { formatDateRange, formatShort, weekday } from '../lib/date';
 import { yuan } from '../lib/money';
 import { generateTips } from '../lib/assistant';
+import { isImageUrl } from '../lib/image';
 import { weatherForDate } from '../lib/weather';
 import { CoverScene, PixelAvatar, Tape, WeatherIcon, themeOf } from './Atoms';
 import { PixelArt, BUILTIN_SCENES, builtinSceneLabel } from './PixelArt';
@@ -45,7 +46,7 @@ export const SharePoster = forwardRef<HTMLDivElement, SharePosterProps>(function
     .sort((a, b) => b.cents - a.cents)
     .slice(0, 3);
   const allPhotos = trip.days.flatMap((d) => d.journal.photos);
-  const coverPhoto = allPhotos.find((p) => !p.startsWith('data:')) || (allPhotos[0]?.startsWith('data:') ? allPhotos[0] : '');
+  const coverPhoto = allPhotos.find((p) => isImageUrl(p)) || allPhotos.find((p) => BUILTIN_SCENES.includes(p)) || '';
   const journalQuote = bestJournal?.journal.body.trim() || '';
   const quoteLimit = isCard ? 92 : 180;
 
@@ -73,7 +74,7 @@ export const SharePoster = forwardRef<HTMLDivElement, SharePosterProps>(function
               </div>
             </div>
             <div className="poster-cover-art">
-              {coverPhoto && coverPhoto.startsWith('data:') ? (
+              {coverPhoto && isImageUrl(coverPhoto) ? (
                 <img src={coverPhoto} alt="" />
               ) : (
                 <PixelArt name={coverPhoto || 'skyline'} size={150} />

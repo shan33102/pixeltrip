@@ -3,7 +3,7 @@
 一本会规划、会算账、会写回忆的像素风旅行手帐。把「旅行前规划 → 旅行中出行 → 旅行后回忆」收进同一本手帐里，少在几个 App 之间来回切换。
 
 - 技术栈：React 19 + Vite 8 + TypeScript 7，纯前端，无自建后端
-- 数据存储：浏览器 `localStorage`（key：`pixeltrip_v1`），刷新 / 关掉浏览器都还在
+- 数据存储：配置 Supabase 后走云端（匿名登录 + RLS + Realtime 实时同步 + Storage 相册），未配置时自动退回浏览器 `localStorage`（key：`pixeltrip_v1`），开箱即用
 - 视觉：自绘像素图标 / 像素插画 / 像素地图，牛皮纸桌面 + 活页双页手帐 + 索引标签
 
 ---
@@ -86,14 +86,16 @@ pnpm preview    # 预览打包结果，打开 http://localhost:4173
 - 自动带入上下文：当前旅程、当天行程、天气、账目、行李；回答里可直接跳转对应页面或一键填入今日手帐
 - 未配置 AI 时为**本地规则演示模式**，同样能回答顺路、天气、美食、手帐、行李、账本类问题；配置了 AI 后若接口报错会自动退回本地回答，不会白屏
 
-### 9. 一起编辑（协作）
-- 邀请码、邀请链接（复制）、权限切换（可编辑 / 仅查看，前端演示状态）
-- 成员列表：显示当前视角，可「切换为 TA」以另一位成员身份继续记录
-- 最近动态：添加地点、AI 排序、记账、改手帐、整理行李等都会留下记录
+### 9. 一起编辑（真·多人实时协作）
+- 连接 Supabase 后：邀请链接 / 二维码打开即加入（填写昵称成为同行成员），修改通过 Realtime 实时同步到彼此屏幕，可看到谁在线
+- 权限切换（可编辑 / 仅查看）会写进数据库：仅查看的成员前端拦截修改，数据库 RLS 也会拒绝写入
+- 成员列表：显示当前视角、在线状态，可「切换为 TA」以另一位成员身份继续记录（本机视角）
+- 最近动态：添加地点、AI 排序、记账、改手帐、整理行李、加入旅程等都会留下记录
+- 未配置 Supabase 时仍是本地演示：邀请码、链接、切换视角、动态记录在本机可用，但不会跨设备同步
 
 ### 10. 设置
 - AI 配置：Base URL、Model、API Key（只存在本机浏览器），测试连接、保存
-- 恢复示例数据（二次确认，会清空当前所有旅程）
+- 恢复示例数据（本地模式会清空当前旅程；云端模式会新建一段示例旅程，原旅程保留在云端）
 - 说明与存储位置
 
 ---
@@ -119,18 +121,39 @@ pnpm preview    # 预览打包结果，打开 http://localhost:4173
 
 ---
 
-## 五、数据存储
+## 五、数据存储与 Supabase 接入
 
-- 所有旅程、行程、手帐（含压缩后的照片 data URL）、账目、行李、设置都保存在浏览器 `localStorage` 的 `pixeltrip_v1` 键下，不会上传
-- 换浏览器、无痕模式或清除站点数据会丢失；课堂演示前建议别清缓存
-- 「设置 → 恢复示例数据」可以重置回初始示例
+两种模式，自动切换：
 
----
+| | 未配置 Supabase（默认） | 已配置 Supabase |
+| --- | --- | --- |
+| 旅程 / 行程 / 手帐 / 账本 / 行李 | `localStorage`（`pixeltrip_v1`） | 云端 `trips` 表（整份旅程 JSON + `rev` 版本号）+ 本机缓存 |
+| 账号 | 无 | Supabase 匿名登录（每个浏览器一个独立用户） |
+| 多人协作 | 本地演示 | 邀请链接真实加入、Realtime 实时同步、在线状态（Presence） |
+| 照片 | 压缩后 base64 存本地 | 压缩后上传到 Storage `trip-photos` 桶，云端存 URL |
+| 权限 | 仅前端演示 | 前端拦截 + 数据库 RLS 双重校验（viewer 只读） |
+| AI 设置（Key） | 只存本机 | 只存本机（不上传云端） |
 
-## 六、协作说明（重要）
+### 接入步骤（约 3 分钟）
 
-当前是**课程演示版**：邀请码、邀请链接、成员视角切换、动态记录都是本地前端状态，数据只保存在本机，链接不会真的同步到另一台设备。
-如果要升级成真正的多端协作，可以保留现有界面，把 `App.tsx` 里的 `mutateTrip` 替换为对 Supabase / 云开发的读写，并用 Realtime 订阅变更即可。
+1. 打开 [supabase.com](https://supabase.com) 新建一个免费项目，Region 选 **Southeast Asia (Singapore)** 或 **Northeast Asia (Tokyo)**，设置数据库密码并等待项目就绪。
+2. 进入 **SQL Editor → New query**，把仓库里 `supabase/schema.sql` 的全部内容粘贴进去点 **Run**。脚本会建表、开 RLS、建邀请加入函数、建 `trip-photos` 存储桶并把 `trips` 加入 Realtime（可重复执行）。
+3. 进入 **Authentication → Sign In / Providers**（旧版在 Providers），确认 **Anonymous Sign-ins** 已开启。
+4. 进入 **Project Settings → API**（或顶部 Connect），复制 **Project URL** 和 **anon public key**。
+5. 填入配置，二选一：
+   - 直接写进 `src/lib/supabaseConfig.ts` 的 `DEFAULT_URL` / `DEFAULT_KEY`（anon key 是公开 key，安全由 RLS 保证，仓库公开也没关系）；或
+   - 本地建 `.env`（参考 `.env.example`），Vercel 则在项目 **Settings → Environment Variables** 加 `VITE_SUPABASE_URL`、`VITE_SUPABASE_ANON_KEY`。
+6. 重新 `pnpm build` 或 `git push` 触发 Vercel 自动部署。页面底部会显示「云端已同步 · 实时协作」。
+
+> 注意：请使用 **anon public key**，不要用 `service_role` key（它绕过 RLS，只能放服务端）。
+
+### 协作流程与冲突处理
+
+- **邀请**：在「一起编辑」里复制链接或让朋友扫海报二维码，对方打开后填昵称 → 调用 `join_trip_by_code` 加入并成为 `editor`（或在权限里设为 `viewer`）。
+- **实时同步**：每次修改先本地乐观更新，420ms 防抖后按 `rev = baseRev + 1` 条件更新；成功后通过 Realtime 推给同旅程的其他在线成员。
+- **冲突**：若同一条旅程在推送前已被别人更新（`rev` 不匹配），以云端最新版本为准并提示「另一位旅伴刚刚更新了，已同步到最新版本」。
+- **首次接入**：浏览器里已有的本地旅程会在第一次连上云端时自动搬迁为云端旅程（换新 id 与邀请码，保留你的成员视角）。
+- **离线 / 断网**：改动先存本机并自动重试；恢复网络后继续推送，失败时底部会显示同步状态。
 
 ---
 
@@ -138,9 +161,10 @@ pnpm preview    # 预览打包结果，打开 http://localhost:4173
 
 - 像素地图是基于经纬度的示意图，不是真实路网瓦片；实际导航会跳转高德
 - AI 顺路排序是启发式（全排列 / 最近邻 + 饭点惩罚），不计算真实路况和营业时间
-- 协作目前仅本地演示，无真实后端
-- 上传的照片压缩后存 `localStorage`，图片非常多时可能触发容量上限（已有保存失败提示）；后续可换 IndexedDB
-- 可继续加：多设备同步、账目导出 CSV、手帐导出 PDF、更多城市地点库、真正的出行时间交通查询
+- Supabase 模式用匿名登录：同一段旅程跨设备靠邀请链接加入；如果要在新设备找回自己创建的全部旅程，后续可加邮箱 OTP 登录并合并匿名账号
+- 冲突策略是「以云端为准 + 提示」，不是字段级自动合并；同一时刻多人改同一天行程时可能有一方需重做刚才那一步
+- 未配置 Supabase 时仍是本地演示；照片压缩后存 `localStorage` 仍有 5MB 上限（云端模式已改用 Storage）
+- 可继续加：账目导出 CSV、手帐导出 PDF、更多城市地点库、真正的出行时间交通查询、AI 服务端代理
 
 ---
 
@@ -152,11 +176,14 @@ pixeltrip/
 ├── package.json
 ├── tsconfig.json
 ├── vite.config.ts
+├── .env.example
+├── supabase/
+│   └── schema.sql        # 建表 + RLS + 邀请加入函数 + Storage 桶 + Realtime
 └── src/
     ├── main.tsx / App.tsx / styles.css / types.ts
     ├── components/   # 图标、像素插画、头像封面、地图、海报、AI 抽屉、各弹窗
     ├── pages/        # TripPage / PlanPage / MapPage / JournalPage / LedgerPage / PackingPage / SharePage
-    ├── lib/          # geo（距离/排序）、money（分账/结算）、weather、packing、assistant、image、date、storage
+    ├── lib/          # cloud（Supabase 同步）、supabaseConfig、geo（距离/排序）、money（分账/结算）、weather、packing、assistant、image、date、storage
     └── data/         # 城市与灵感地点库、示例旅程
 ```
 
@@ -174,4 +201,5 @@ pixeltrip/
 - 分享：开关切换、长图模板切换、导出 PNG（2x，约 340KB）与复制文案
 - 橘皮：打开抽屉、快捷提问 / 自由提问、本地回答与动作跳转
 - 协作：切换成员视角、动态记录；设置弹窗；新建旅程与切换旅程
+- 本地模式冒烟：邀请链接 `#join=...` 在未配置云端时给出明确提示并清掉 hash，不影响本地数据
 - 刷新后地点、手帐等内容仍存在；全程无控制台报错
